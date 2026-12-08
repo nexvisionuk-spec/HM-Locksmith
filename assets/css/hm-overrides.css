@@ -717,7 +717,15 @@ body.hm-svc-technical .elementor-element-25f53175:not(.elementor-motion-effects-
 body.hm-svc-insurance .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
 body.hm-svc-plumbing .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
 body.hm-svc-gas .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
-body.hm-svc-electrical .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+body.hm-svc-electrical .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-flooring .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-design-build .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-extensions .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-soundproofing .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-fire-doors .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-fire-inspection .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-upvc .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background),
+body.hm-svc-sash-windows .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
   background-size: cover !important;
   background-repeat: no-repeat !important;
   background-position: center 50% !important;
@@ -766,6 +774,43 @@ body.hm-svc-gas .elementor-element-25f53175:not(.elementor-motion-effects-elemen
 body.hm-svc-electrical .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
   background-image: url('/wp-content/uploads/2026/10/svc-electrical.webp') !important;
   background-position: center 35% !important;
+}
+
+/* --- Dec 2026: hero photos for the new GMB service pages ------------------
+   NOTE: flooring / soundproofing / sash-windows use real H&M project photos.
+   The remaining four use branded team photos as placeholders until the
+   client sends dedicated niche photography. */
+body.hm-svc-flooring .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/assets/img/work/gallery-33.jpg') !important;
+  background-position: center 55% !important;
+}
+body.hm-svc-design-build .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/wp-content/uploads/2026/10/svc-building.webp') !important;
+  background-position: center 45% !important;
+}
+body.hm-svc-extensions .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/wp-content/uploads/2026/05/freepik__our-company-uniform-is-attached-companyshirt-i-wan__44035-scaled.webp') !important;
+  background-position: center 45% !important;
+}
+body.hm-svc-soundproofing .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/assets/img/work/gallery-18.jpg') !important;
+  background-position: center 50% !important;
+}
+body.hm-svc-fire-doors .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/wp-content/uploads/2026/05/freepik__our-company-uniform-is-attached-companyshirt-i-wan__44037-scaled.webp') !important;
+  background-position: center 45% !important;
+}
+body.hm-svc-fire-inspection .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/wp-content/uploads/2026/05/freepik__our-company-uniform-is-attached-companyshirt-i-wan__44039-scaled.webp') !important;
+  background-position: center 42% !important;
+}
+body.hm-svc-upvc .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/wp-content/uploads/2026/05/freepik__our-company-uniform-is-attached-companyshirt-i-wan__44040-scaled.webp') !important;
+  background-position: center 45% !important;
+}
+body.hm-svc-sash-windows .elementor-element-25f53175:not(.elementor-motion-effects-element-type-background) {
+  background-image: url('/assets/img/work/gallery-37.jpg') !important;
+  background-position: center 50% !important;
 }
 
 /* the theme fades its overlay to .25, which is not enough over bright photos */
