@@ -1,56 +1,87 @@
 /* ==========================================================================
-   H&M AI Assistant — free lead-capture chatbot
-   - Real AI answers via Gemini (through a secure Netlify Function proxy)
-   - Falls back to a guided Q&A if AI isn't configured / is unavailable
-   - Always captures the lead and hands off to WhatsApp + email backup
+   H&M AI Assistant ("Harry") — AI-first chat with automatic lead capture
+   --------------------------------------------------------------------------
+   Design rules:
+   - EVERY customer message goes to the AI. There is no scripted interrogation
+     on the main path; Harry answers first and collects details naturally.
+   - Quick-reply chips start a real conversation, they are not form fields.
+   - The scripted flow exists ONLY as a fallback if /api/chat is unreachable,
+     so a lead is never lost.
+   - As soon as a phone number appears, the enquiry is emailed to the team
+     automatically. The customer never has to tap anything.
+
+   Debug: add ?hmchatdebug=1 to the URL to see real HTTP status + server error
+   inside the chat bubble.
    ========================================================================== */
 (function () {
   "use strict";
 
-  /* ======================= CONFIG — edit these ======================= *
-   * whatsapp: owner's WhatsApp number, INTERNATIONAL format, digits only.
-   *           e.g. UK mobile 07956 128990  ->  447956128990
-   * aiEndpoint: the Netlify Function URL. Leave as-is once deployed on
-   *             Netlify. Set to "" to force guided-only mode (no AI).
-   * ------------------------------------------------------------------- */
   var CONFIG = {
-    whatsapp: "447956128990",                 // <-- CONFIRM / CHANGE owner WhatsApp number
-    aiEndpoint: "/.netlify/functions/chat",   // secure Gemini proxy (free)
-    businessName: "H&M Locksmith & Building Services",
-    emergencyPhone: "+442031051145",
-    emergencyPhoneLabel: "0203 105 1145",
-    buildingPhone: "+442033024022",
-    formName: "chatbot-lead"
+    chatEndpoint: "/api/chat",
+    leadEndpoint: "/api/lead",
+    whatsapp: "447956128990",
+    phone: "+442031051145",
+    phoneLabel: "0203 105 1145",
+    businessName: "The H&M Group"
   };
 
-  var SERVICES = [
-    "🔒 Emergency lockout", "🔑 Locksmith & security", "🚗 Car keys / auto locksmith",
-    "🏗️ Building & refurbishment", "⚡ Electrical", "🔥 Plumbing & heating",
-    "🎨 Painting & decorating", "💬 Something else"
+  var DEBUG = /[?&]hmchatdebug=1/.test(location.search);
+
+  /* Chips that open a real conversation rather than ask for form fields */
+  var OPENERS = [
+    "I'm locked out",
+    "My uPVC door won't lock",
+    "I want a quote for building work",
+    "Something else"
   ];
 
-  /* Guided question flow (also the fallback when AI is off/unavailable) */
+  /* Fallback-only scripted capture (used if the AI endpoint is down) */
   var STEPS = [
-    { key: "service", prompt: "Hi! 👋 I'm Harry, the H&M virtual assistant — we're here 24/7. What do you need help with today?", reask: "So, what can our team help you with today?" },
-    { key: "name",    prompt: "Great, I can help with that. 😊 First, what's your name?", reask: "What's your name?" },
-    { key: "phone",   prompt: "Thanks{name}! What's the best phone number for our team to reach you on?", reask: "What's the best phone number to reach you on?", validate: "phone" },
-    { key: "area",    prompt: "And what's your postcode or area in London?", reask: "And your postcode or area in London?" },
-    { key: "urgency", prompt: "How urgent is it?", reask: "How urgent is it?", chips: ["🚨 Emergency — right now", "📅 Today / this week", "💬 Just after a quote"] },
-    { key: "details", prompt: "Anything else you'd like the team to know? (Or tap Skip.)", reask: "Anything else the team should know? (Or tap Skip.)", chips: ["Skip"], optional: true }
+    { key: "service", prompt: "No problem — what do you need help with?" },
+    { key: "name",    prompt: "Thanks. What's your name?" },
+    { key: "phone",   prompt: "And the best number to reach you on?" },
+    { key: "area",    prompt: "What's your postcode or area in London?" },
+    { key: "details", prompt: "Anything else the team should know?", optional: true }
   ];
 
   var state = {
-    open: false, built: false, stepIndex: 0, data: {}, transcript: [],
-    aiAvailable: null,          // null=unknown, true/false after first try
-    mode: "guided",             // "ai" once a reply is confirmed
-    finished: false, busy: false
+    open: false, built: false, busy: false,
+    transcript: [],          // {role:'user'|'model', text}
+    hints: {},               // anything the fallback flow captured
+    leadSent: false,         // fired once a phone number appeared
+    leadFinalSent: false,    // fired once more on close
+    lastLeadLen: 0,
+    fallback: false, stepIndex: 0
   };
 
   var el = {};
 
-  /* ---------------------------------------------------------------- UI */
+  /* ------------------------------------------------------------- helpers */
+
+  /* Escape everything, then re-allow only **bold** and line breaks.
+     Never assign raw model output to innerHTML. */
+  function renderMarkup(text) {
+    var safe = String(text)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    safe = safe.replace(/(^|\n)\s*[*-]\s+/g, "$1• ");   // tidy stray bullets
+    safe = safe.replace(/\*/g, "");                      // no literal asterisks
+    return safe.replace(/\n/g, "<br>");
+  }
+
+  var PHONE_RE = /(?:\+44\s?7\d{3}|\(?07\d{3}\)?|\+?44\s?\d{2,4}|\(?0\d{2,4}\)?)[\s.-]?\d{3,4}[\s.-]?\d{3,4}/;
+
+  function hasPhone(text) {
+    var m = String(text).match(PHONE_RE);
+    if (!m) return false;
+    return String(m[0]).replace(/\D/g, "").length >= 10;
+  }
+
+  /* ------------------------------------------------------------------ UI */
   function build() {
     if (state.built) return;
+
     var launch = document.createElement("button");
     launch.className = "hmchat-launch";
     launch.setAttribute("aria-label", "Open chat assistant");
@@ -58,7 +89,6 @@
       '<span class="ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.6-.8L3 21l1.9-5.4A8.38 8.38 0 0 1 4 11.5 8.5 8.5 0 0 1 12.5 3 8.38 8.38 0 0 1 21 11.5z"/></svg></span><span class="label-sm">Chat with us</span>';
     launch.addEventListener("click", openPanel);
 
-    // Proactive greeting teaser (shows shortly after arrival, once per session)
     var teaser = document.createElement("div");
     teaser.className = "hmchat-teaser";
     teaser.setAttribute("role", "button");
@@ -85,7 +115,7 @@
       '<div class="hmchat-body" id="hmchatBody" aria-live="polite"></div>' +
       '<div class="hmchat-chips" id="hmchatChips"></div>' +
       '<form class="hmchat-input" id="hmchatForm">' +
-        '<input id="hmchatText" type="text" autocomplete="off" placeholder="Type your message…" aria-label="Type your message">' +
+        '<input id="hmchatText" type="text" autocomplete="off" placeholder="Ask me anything…" aria-label="Type your message">' +
         '<button type="submit" aria-label="Send">' +
           '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>' +
         '</button>' +
@@ -96,13 +126,12 @@
     document.body.appendChild(panel);
     document.body.appendChild(teaser);
 
-    el.launch = launch;
-    el.teaser = teaser;
-    el.panel = panel;
+    el.launch = launch; el.teaser = teaser; el.panel = panel;
     el.body = panel.querySelector("#hmchatBody");
     el.chips = panel.querySelector("#hmchatChips");
     el.form = panel.querySelector("#hmchatForm");
     el.text = panel.querySelector("#hmchatText");
+
     panel.querySelector(".close").addEventListener("click", closePanel);
     el.form.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -111,8 +140,24 @@
       el.text.value = "";
       handleUser(v);
     });
+
     state.built = true;
     maybeShowTeaser();
+  }
+
+  function maybeShowTeaser() {
+    try { if (sessionStorage.getItem("hmchat-teased")) return; } catch (e) {}
+    setTimeout(function () {
+      if (state.open || !el.teaser) return;
+      el.teaser.hidden = false;
+      requestAnimationFrame(function () { el.teaser.classList.add("in"); });
+    }, 6000);
+  }
+  function dismissTeaser() {
+    if (!el.teaser) return;
+    el.teaser.classList.remove("in");
+    el.teaser.hidden = true;
+    try { sessionStorage.setItem("hmchat-teased", "1"); } catch (e) {}
   }
 
   function openPanel() {
@@ -120,253 +165,202 @@
     dismissTeaser();
     state.open = true;
     el.panel.classList.add("is-open");
-    el.launch.hidden = true;
-    if (!state.transcript.length) startConversation();
-    setTimeout(function () { el.text.focus(); }, 200);
+    if (!state.transcript.length) greet();
+    setTimeout(function () { try { el.text.focus(); } catch (e) {} }, 180);
   }
+
   function closePanel() {
     state.open = false;
     el.panel.classList.remove("is-open");
-    el.launch.hidden = false;
+    sendLead("closed");
   }
 
-  function dismissTeaser() {
-    if (el.teaser) { el.teaser.classList.remove("in"); el.teaser.hidden = true; }
-    try { sessionStorage.setItem("hmchat_teaser", "1"); } catch (e) {}
-  }
-  function maybeShowTeaser() {
-    // Proactive greeting bubble: shows once per session, a few seconds after
-    // arrival, unless already dismissed or the chat is open.
-    if (state.open) return;
-    try { if (sessionStorage.getItem("hmchat_teaser")) return; } catch (e) {}
-    setTimeout(function () {
-      if (state.open || !el.teaser) return;
-      el.teaser.hidden = false;
-      void el.teaser.offsetWidth;      // force reflow so the transition runs
-      el.teaser.classList.add("in");
-    }, 2800);
+  function greet() {
+    botSay("Hi, I'm Harry from " + CONFIG.businessName + ". 👋 Ask me anything about locks, security or building work and I'll help — or tell me what's happened and I'll point you the right way.");
+    setChips(OPENERS.map(function (label) {
+      return { label: label, onClick: function () { handleUser(label); } };
+    }));
   }
 
-  /* ------------------------------------------------------------- render */
   function addMsg(text, who) {
-    var m = document.createElement("div");
-    m.className = "hmchat-msg " + who;
-    m.textContent = text;
-    el.body.appendChild(m);
-    scroll();
-  }
-  function scroll() { el.body.scrollTop = el.body.scrollHeight; }
-
-  function typing(on) {
-    var t = el.body.querySelector(".hmchat-typing");
-    if (on) {
-      if (t) return;
-      var d = document.createElement("div");
-      d.className = "hmchat-typing";
-      d.innerHTML = "<span></span><span></span><span></span>";
-      el.body.appendChild(d); scroll();
-    } else if (t) { t.remove(); }
+    var d = document.createElement("div");
+    d.className = "hmchat-msg " + (who === "user" ? "user" : "bot");
+    d.innerHTML = renderMarkup(text);
+    el.body.appendChild(d);
+    el.body.scrollTop = el.body.scrollHeight;
+    return d;
   }
 
-  function setChips(list) {
-    el.chips.innerHTML = "";
-    (list || []).forEach(function (c) {
-      var b = document.createElement("button");
-      b.className = "hmchat-chip" + (c.cls ? " " + c.cls : "");
-      b.innerHTML = c.label;
-      b.addEventListener("click", c.onClick);
-      el.chips.appendChild(b);
-    });
-  }
-  function clearChips() { el.chips.innerHTML = ""; }
-
-  function botSay(text, cb, delay) {
+  function botSay(text, after) {
     typing(true);
     setTimeout(function () {
       typing(false);
       addMsg(text, "bot");
       state.transcript.push({ role: "model", text: text });
-      if (cb) cb();
-    }, delay || 650);
+      if (after) after();
+    }, 420);
   }
 
-  /* ---------------------------------------------------------- flow */
-  function startConversation() {
-    state.stepIndex = 0; state.data = {}; state.finished = false;
-    askStep();
+  function typing(on) {
+    var existing = el.body.querySelector(".hmchat-typing");
+    if (on) {
+      if (existing) return;
+      var t = document.createElement("div");
+      t.className = "hmchat-typing";
+      t.innerHTML = "<span></span><span></span><span></span>";
+      el.body.appendChild(t);
+      el.body.scrollTop = el.body.scrollHeight;
+    } else if (existing) {
+      existing.remove();
+    }
   }
 
-  function askStep() {
-    var step = STEPS[state.stepIndex];
-    if (!step) return finish();
-    var prompt = step.prompt.replace("{name}", state.data.name ? " " + state.data.name : "");
-    botSay(prompt, function () {
-      if (step.chips) {
-        setChips(step.chips.map(function (label) {
-          return { label: label, onClick: function () { handleUser(label); } };
-        }));
-      } else { clearChips(); }
+  function setChips(list) {
+    clearChips();
+    list.forEach(function (c) {
+      var b = document.createElement("button");
+      b.className = "hmchat-chip" + (c.cls ? " " + c.cls : "");
+      b.type = "button";
+      b.textContent = c.label;
+      b.addEventListener("click", function () { if (!state.busy) c.onClick(); });
+      el.chips.appendChild(b);
     });
   }
+  function clearChips() { if (el.chips) el.chips.innerHTML = ""; }
 
-  function looksLikeQuestion(t) {
-    return /\?\s*$/.test(t) ||
-      /^(what|how|do|does|did|can|could|is|are|will|would|when|where|why|who|price|cost|how much|tell me|explain)\b/i.test(t.trim());
+  function contactChips() {
+    setChips([
+      { label: "📲 WhatsApp us", cls: "go", onClick: openWhatsApp },
+      { label: "📞 Call " + CONFIG.phoneLabel, cls: "call",
+        onClick: function () { location.href = "tel:" + CONFIG.phone; } }
+    ]);
   }
 
+  /* -------------------------------------------------------------- flow */
   function handleUser(text) {
+    clearChips();
     addMsg(text, "user");
     state.transcript.push({ role: "user", text: text });
-    clearChips();
 
-    if (state.finished) {            // after handoff, keep answering via AI
-      answerFreeform(text, null);
-      return;
-    }
+    if (hasPhone(text)) state.hints.phone = (text.match(PHONE_RE) || [""])[0].trim();
 
-    var step = STEPS[state.stepIndex];
-
-    // If they ask a question instead of answering, let the AI help, then re-ask.
-    if (step && looksLikeQuestion(text) && CONFIG.aiEndpoint) {
-      answerFreeform(text, function () { reAsk(step); });
-      return;
-    }
-
-    // Validate phone
-    if (step && step.validate === "phone" && !/[0-9][0-9\s().-]{7,}/.test(text)) {
-      botSay("That doesn't look like a full phone number — could you pop it in again? 📱", function () { });
-      return;
-    }
-
-    // Store answer + advance
-    if (step) {
-      if (!(step.optional && /^skip$/i.test(text))) state.data[step.key] = text;
-      state.stepIndex++;
-      askStep();
-    } else {
-      answerFreeform(text, null);
-    }
+    if (state.fallback) { fallbackStep(text); return; }
+    askAI(text);
   }
 
-  function reAsk(step) {
-    var prompt = (step.reask || step.prompt).replace("{name}", state.data.name ? " " + state.data.name : "");
-    botSay("Happy to help with anything else too. 👍 " + prompt, function () {
-      if (step.chips) {
-        setChips(step.chips.map(function (label) {
-          return { label: label, onClick: function () { handleUser(label); } };
-        }));
-      }
-    });
-  }
-
-  /* ------------------------------------------------- AI (Gemini proxy) */
-  function answerFreeform(text, done) {
-    if (!CONFIG.aiEndpoint) {
-      botSay("Good question! The team can go through the detail with you directly — let's get your enquiry to them. 😊", done);
-      return;
-    }
+  function askAI(text) {
     state.busy = true;
     typing(true);
-    var payload = {
-      message: text,
-      history: state.transcript.slice(-12),
-      context: state.data
-    };
-    fetch(CONFIG.aiEndpoint, {
+
+    var url = CONFIG.chatEndpoint + (DEBUG ? "?debug=1" : "");
+    var status = 0;
+
+    fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    }).then(function (r) { if (!r.ok) throw new Error("ai " + r.status); return r.json(); })
+      body: JSON.stringify({ message: text, history: state.transcript.slice(-14) })
+    })
+      .then(function (r) {
+        status = r.status;
+        return r.text().then(function (body) {
+          var j = {};
+          try { j = JSON.parse(body); } catch (e) { j = { error: body.slice(0, 160) }; }
+          if (!r.ok) throw new Error("HTTP " + status + " · " + (j.error || "") + (j.tried ? " · " + j.tried.join(" | ") : ""));
+          return j;
+        });
+      })
       .then(function (j) {
-        typing(false); state.busy = false; state.aiAvailable = true; state.mode = "ai";
-        var reply = (j && j.reply) ? j.reply : "Let me get the team to help you with that.";
+        typing(false); state.busy = false;
+        var reply = (j && j.reply) || "";
+        if (!reply) throw new Error("HTTP " + status + " · empty reply");
         addMsg(reply, "bot");
         state.transcript.push({ role: "model", text: reply });
-        if (done) done();
+        if (DEBUG && j._debug) addMsg("[debug] model=" + j._debug.used + " tb=" + j._debug.tb, "bot");
+        contactChips();
+        maybeSendLead();
       })
-      .catch(function () {
-        typing(false); state.busy = false; state.aiAvailable = false;
-        // graceful fallback — answer generically and carry on capturing
-        botSay("Good question — the team can confirm the exact detail for you. Let's make sure they get your enquiry. 😊", done);
+      .catch(function (err) {
+        typing(false); state.busy = false;
+        if (DEBUG) addMsg("[debug] " + err.message, "bot");
+        startFallback();
       });
   }
 
-  /* ---------------------------------------------------- finish + handoff */
-  function finish() {
-    state.finished = true;
-    var d = state.data;
-    var summary =
-      "Perfect — here's what I've got:\n\n" +
-      "• Service: " + (d.service || "—") + "\n" +
-      "• Name: " + (d.name || "—") + "\n" +
-      "• Phone: " + (d.phone || "—") + "\n" +
-      "• Area: " + (d.area || "—") + "\n" +
-      "• Urgency: " + (d.urgency || "—") +
-      (d.details ? "\n• Notes: " + d.details : "");
-    botSay(summary, function () {
-      var emergency = /emergency/i.test(d.urgency || "") || /lockout/i.test(d.service || "");
-      botSay(
-        emergency
-          ? "That sounds urgent. ⚡ Tap below to send these details to our team on WhatsApp right now — or call us straight away, we answer 24/7."
-          : "Tap below to send these details to our team on WhatsApp and we'll be in touch shortly. 👇",
-        function () {
-          saveToBackup();   // email/Netlify backup fires immediately
-          var chips = [
-            { label: "📲 Send to team on WhatsApp", cls: "go", onClick: openWhatsApp },
-            { label: "📞 Call " + CONFIG.emergencyPhoneLabel, cls: "call", onClick: function () { location.href = "tel:" + CONFIG.emergencyPhone; } }
-          ];
-          setChips(chips);
-        });
+  /* Scripted capture — only reached when the AI endpoint is unavailable,
+     so that an enquiry is still collected rather than lost. */
+  function startFallback() {
+    if (state.fallback) return;
+    state.fallback = true;
+    state.stepIndex = 0;
+    botSay("I can't reach my assistant right now, but I don't want you stuck — let me take your details and the team will call you back. Or ring us any time on " + CONFIG.phoneLabel + ".", function () {
+      botSay(STEPS[0].prompt);
     });
   }
 
-  function buildMessage() {
-    var d = state.data;
-    var lines = [
-      "New website enquiry — " + CONFIG.businessName,
-      "--------------------------------",
-      "Service: " + (d.service || "—"),
-      "Name: " + (d.name || "—"),
-      "Phone: " + (d.phone || "—"),
-      "Area: " + (d.area || "—"),
-      "Urgency: " + (d.urgency || "—")
-    ];
-    if (d.details) lines.push("Notes: " + d.details);
-    // include a short transcript for extra context
-    var convo = state.transcript
-      .filter(function (m) { return m.text; })
-      .slice(-12)
-      .map(function (m) { return (m.role === "user" ? "Customer: " : "Assistant: ") + m.text; })
-      .join("\n");
-    lines.push("", "— Conversation —", convo);
-    return lines.join("\n");
+  function fallbackStep(text) {
+    var step = STEPS[state.stepIndex];
+    if (step) {
+      if (!(step.optional && /^skip$/i.test(text))) state.hints[step.key] = text;
+      state.stepIndex++;
+    }
+    if (hasPhone(text)) maybeSendLead();
+
+    var next = STEPS[state.stepIndex];
+    if (next) { botSay(next.prompt); return; }
+
+    sendLead("fallback-complete");
+    botSay("Thanks — I've passed that to the team and they'll be in touch shortly. For anything urgent, call " + CONFIG.phoneLabel + ".", contactChips);
+  }
+
+  /* ------------------------------------------------- automatic lead send */
+  function maybeSendLead() {
+    if (state.leadSent) return;
+    var convo = state.transcript.map(function (m) { return m.text; }).join(" ");
+    if (!hasPhone(convo)) return;
+    state.leadSent = true;
+    state.lastLeadLen = state.transcript.length;
+    sendLead("phone-detected");
+  }
+
+  function sendLead(reason) {
+    if (!state.transcript.length) return;
+    // Only two sends: first when the number appears, once more at close if
+    // more was said since. Guards stop any possibility of spamming.
+    if (reason === "closed") {
+      if (!state.leadSent) return;                     // nothing worth sending
+      if (state.leadFinalSent) return;
+      if (state.transcript.length <= state.lastLeadLen) return;
+      state.leadFinalSent = true;
+    }
+    try {
+      fetch(CONFIG.leadEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        keepalive: true,                                // survives tab close
+        body: JSON.stringify({
+          transcript: state.transcript.slice(-40),
+          hints: state.hints,
+          page: location.pathname,
+          reason: reason
+        })
+      }).then(function (r) {
+        if (DEBUG) { r.text().then(function (t) { addMsg("[debug] lead " + r.status + " " + t.slice(0, 200), "bot"); }); }
+      }).catch(function (e) { if (DEBUG) addMsg("[debug] lead failed " + e.message, "bot"); });
+    } catch (e) { /* never block the UI on the lead call */ }
   }
 
   function openWhatsApp() {
-    var url = "https://wa.me/" + CONFIG.whatsapp + "?text=" + encodeURIComponent(buildMessage());
-    window.open(url, "_blank");
-    botSay("Opening WhatsApp so you can send your details with one tap. ✅ If it didn't open, just call us on " + CONFIG.emergencyPhoneLabel + ". Is there anything else I can help with?", function () { clearChips(); });
+    var lines = ["Hi, I'd like help from " + CONFIG.businessName + "."];
+    if (state.hints.phone) lines.push("My number: " + state.hints.phone);
+    var last = state.transcript.filter(function (m) { return m.role === "user"; }).slice(-3)
+      .map(function (m) { return m.text; }).join(" / ");
+    if (last) lines.push("About: " + last);
+    window.open("https://wa.me/" + CONFIG.whatsapp + "?text=" + encodeURIComponent(lines.join("\n")), "_blank");
   }
 
-  /* Email/form backup via Netlify Forms (works once hosted on Netlify) */
-  function saveToBackup() {
-    var d = state.data;
-    var body = new URLSearchParams();
-    body.append("form-name", CONFIG.formName);
-    body.append("service", d.service || "");
-    body.append("name", d.name || "");
-    body.append("phone", d.phone || "");
-    body.append("area", d.area || "");
-    body.append("urgency", d.urgency || "");
-    body.append("details", d.details || "");
-    body.append("transcript", state.transcript.map(function (m) {
-      return (m.role === "user" ? "Customer: " : "Assistant: ") + m.text;
-    }).join("\n"));
-    fetch("/", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() })
-      .catch(function () { /* backup is best-effort; WhatsApp is the primary path */ });
-  }
+  /* Last chance to deliver if the tab is closed mid-conversation */
+  window.addEventListener("pagehide", function () { sendLead("closed"); });
 
-  /* ---------------------------------------------------------- boot */
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", build);
   } else { build(); }

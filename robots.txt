@@ -4,4 +4,4 @@ Allow: /
 Disallow: /_tools/
 Disallow: /netlify/
 
-# Sitemap: https://hmlocksmithandsecurity.co.uk/sitemap.xml
+Sitemap: https://thehmgroup.co.uk/sitemap.xml
