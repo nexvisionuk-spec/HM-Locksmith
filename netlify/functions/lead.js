@@ -1,0 +1,298 @@
+/* ==========================================================================
+   H&M AI Assistant — automatic lead capture (Netlify Function)
+
+   Takes the chat transcript, uses Gemini to pull out the customer's details,
+   and emails the enquiry to the team. The customer never has to tap anything.
+
+   Env vars (each channel is skipped if its key is absent, so you can switch
+   extra channels on later without touching this file):
+     GEMINI_API_KEY   - used for extraction (optional; regex fallback if absent)
+     WEB3FORMS_KEY    - primary email delivery (free, no domain verification)
+     RESEND_API_KEY   - alternative email delivery
+     LEAD_EMAIL_TO    - recipient for Resend (default info@hmlocksmithandsecurity.co.uk)
+     LEAD_EMAIL_FROM  - sender for Resend (must be a verified domain)
+     WHATSAPP_TOKEN / WHATSAPP_PHONE_ID / WHATSAPP_TO - optional, future use
+   ========================================================================== */
+
+const EXTRACT_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
+
+const ALLOWED_HOSTS = [
+  "thehmgroup.co.uk",
+  "www.thehmgroup.co.uk",
+  "hmlocksmithandsecurity.co.uk",
+  "www.hmlocksmithandsecurity.co.uk",
+  "localhost"
+];
+
+const DEFAULT_TO = "info@hmlocksmithandsecurity.co.uk";
+const MAX_BODY = 60000;
+
+exports.handler = async (event) => {
+  // Health check: configuration only, never calls the model.
+  if (event.httpMethod === "GET") {
+    return json(200, {
+      ok: true,
+      extraction: !!process.env.GEMINI_API_KEY,
+      web3forms: !!process.env.WEB3FORMS_KEY,
+      resend: !!process.env.RESEND_API_KEY,
+      whatsapp: !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID)
+    });
+  }
+  if (event.httpMethod !== "POST") return json(405, { error: "Method not allowed" });
+  if (!originAllowed(event)) return json(403, { error: "Forbidden" });
+
+  const payload = parseBody(event);
+  if (!payload) return json(400, { error: "Bad request" });
+
+  const transcript = Array.isArray(payload.transcript) ? payload.transcript.slice(-40) : [];
+  const convo = transcript
+    .filter((m) => m && m.text)
+    .map((m) => (m.role === "user" ? "Customer: " : "Harry: ") + String(m.text).slice(0, 1200))
+    .join("\n");
+
+  if (!convo.trim()) return json(400, { error: "Empty transcript" });
+
+  // 1) Extract structured details (AI first, regex as a safety net)
+  let details = await extractWithAI(convo).catch(() => null);
+  if (!details) details = {};
+  const fallback = regexScan(convo);
+  ["name", "phone", "service", "area", "urgency", "summary"].forEach((k) => {
+    if (!details[k] && fallback[k]) details[k] = fallback[k];
+  });
+  if (payload.hints && typeof payload.hints === "object") {
+    Object.keys(payload.hints).forEach((k) => {
+      if (!details[k] && payload.hints[k]) details[k] = String(payload.hints[k]).slice(0, 200);
+    });
+  }
+
+  // A lead with no way to contact the customer is not worth emailing.
+  if (!details.phone && !details.email) return json(200, { ok: true, skipped: "no contact details" });
+
+  const subject = "New website chat enquiry" +
+    (details.name ? " - " + details.name : "") +
+    (details.urgency && /emerg|urgent|now/i.test(details.urgency) ? " (URGENT)" : "");
+
+  const report = buildReport(details, convo, payload);
+
+  // 2) Deliver. Every channel is optional and skipped when unconfigured.
+  const results = {};
+  if (process.env.WEB3FORMS_KEY) {
+    results.web3forms = await sendWeb3Forms(subject, report, details).catch((e) => "error: " + msg(e));
+  }
+  if (process.env.RESEND_API_KEY) {
+    results.resend = await sendResend(subject, report).catch((e) => "error: " + msg(e));
+  }
+  if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_TO) {
+    results.whatsapp = await sendWhatsApp(report).catch((e) => "error: " + msg(e));
+  }
+
+  const delivered = Object.values(results).some((r) => r === "sent");
+  if (!Object.keys(results).length) {
+    return json(200, { ok: false, error: "No delivery channel configured", details: redact(details) });
+  }
+  return json(delivered ? 200 : 502, { ok: delivered, results, details: redact(details) });
+};
+
+/* ----------------------------------------------------------- extraction */
+async function extractWithAI(convo) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return null;
+
+  const instruction =
+    "Extract the customer's enquiry details from this chat transcript for a London " +
+    "locksmith and building company. Return ONLY JSON matching the schema. Use an " +
+    "empty string for anything not stated - never guess or invent. 'summary' is one " +
+    "short sentence describing what the customer needs.";
+
+  const schema = {
+    type: "OBJECT",
+    properties: {
+      name: { type: "STRING" },
+      phone: { type: "STRING" },
+      email: { type: "STRING" },
+      service: { type: "STRING" },
+      area: { type: "STRING" },
+      urgency: { type: "STRING" },
+      summary: { type: "STRING" }
+    },
+    required: ["name", "phone", "service", "area", "urgency", "summary"]
+  };
+
+  for (const model of EXTRACT_MODELS) {
+    try {
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/" +
+        encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let res;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: instruction }] },
+            contents: [{ role: "user", parts: [{ text: convo.slice(0, 12000) }] }],
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 800,
+              responseMimeType: "application/json",
+              responseSchema: schema,
+              thinkingConfig: { thinkingBudget: 0 }
+            }
+          })
+        });
+      } finally { clearTimeout(timer); }
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data && data.candidates && data.candidates[0] &&
+        data.candidates[0].content && data.candidates[0].content.parts;
+      if (!Array.isArray(parts)) continue;
+      const text = parts.filter((p) => p && typeof p.text === "string" && p.thought !== true)
+        .map((p) => p.text).join("").trim();
+      if (!text) continue;
+      const obj = JSON.parse(text);
+      if (obj && typeof obj === "object") {
+        Object.keys(obj).forEach((k) => { obj[k] = String(obj[k] || "").slice(0, 300); });
+        return obj;
+      }
+    } catch (e) { /* try the next model */ }
+  }
+  return null;
+}
+
+/* Safety net if the model is unavailable or returns nothing usable. */
+function regexScan(convo) {
+  const out = {};
+  const phone = convo.match(/(?:\+44\s?7\d{3}|\(?07\d{3}\)?|\+?44\s?\d{2,4}|\(?0\d{2,4}\)?)[\s.-]?\d{3,4}[\s.-]?\d{3,4}/);
+  if (phone) out.phone = phone[0].trim();
+  const email = convo.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  if (email) out.email = email[0];
+  const pc = convo.match(/\b([A-Z]{1,2}\d{1,2}[A-Z]?)\s?\d[A-Z]{2}\b/i);
+  if (pc) out.area = pc[0].toUpperCase();
+  if (/lock(ed)?\s?out|can'?t get in/i.test(convo)) out.service = "Emergency lockout";
+  if (/emergency|urgent|right now|asap/i.test(convo)) out.urgency = "Urgent";
+  return out;
+}
+
+/* -------------------------------------------------------------- report */
+function buildReport(d, convo, payload) {
+  const rows = [
+    ["Name", d.name], ["Phone", d.phone], ["Email", d.email],
+    ["Service", d.service], ["Area / postcode", d.area], ["Urgency", d.urgency]
+  ].filter((r) => r[1]);
+
+  const lines = [
+    "NEW CHAT ENQUIRY - The H&M Group",
+    "=================================",
+    ""
+  ];
+  rows.forEach(([k, v]) => lines.push(k + ": " + v));
+  if (d.summary) lines.push("", "Summary: " + d.summary);
+  lines.push(
+    "",
+    "Page: " + (payload.page || "unknown"),
+    "Time: " + new Date().toISOString(),
+    "",
+    "--------- FULL CONVERSATION ---------",
+    convo
+  );
+  return lines.join("\n");
+}
+
+function redact(d) {
+  const out = {};
+  Object.keys(d).forEach((k) => {
+    out[k] = k === "phone" && d[k] ? String(d[k]).replace(/\d(?=\d{3})/g, "*") : d[k];
+  });
+  return out;
+}
+
+/* ------------------------------------------------------------ delivery */
+async function sendWeb3Forms(subject, report, details) {
+  const res = await fetch("https://api.web3forms.com/submit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      access_key: process.env.WEB3FORMS_KEY,
+      subject,
+      from_name: "H&M Website Chat",
+      name: details.name || "Website visitor",
+      email: details.email || DEFAULT_TO,
+      message: report
+    })
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const j = await res.json().catch(() => ({}));
+  if (j && j.success === false) throw new Error(String(j.message || "rejected"));
+  return "sent";
+}
+
+async function sendResend(subject, report) {
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + process.env.RESEND_API_KEY,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from: process.env.LEAD_EMAIL_FROM || "H&M Website <onboarding@resend.dev>",
+      to: [process.env.LEAD_EMAIL_TO || DEFAULT_TO],
+      subject,
+      text: report
+    })
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return "sent";
+}
+
+async function sendWhatsApp(report) {
+  const res = await fetch(
+    "https://graph.facebook.com/v21.0/" + process.env.WHATSAPP_PHONE_ID + "/messages", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + process.env.WHATSAPP_TOKEN,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to: process.env.WHATSAPP_TO,
+        type: "text",
+        text: { body: report.slice(0, 4000) }
+      })
+    });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return "sent";
+}
+
+/* --------------------------------------------------------------- utils */
+function parseBody(event) {
+  try {
+    if (event.body && typeof event.body === "object") return event.body;
+    let raw = event.body || "";
+    if (event.isBase64Encoded && raw) raw = Buffer.from(raw, "base64").toString("utf8");
+    if (!raw) return null;
+    if (raw.length > MAX_BODY) return null;
+    return JSON.parse(raw);
+  } catch (e) { return null; }
+}
+
+function originAllowed(event) {
+  const h = event.headers || {};
+  const src = h.origin || h.Origin || h.referer || h.Referer || "";
+  if (!src) return true;
+  try {
+    const host = new URL(src).hostname;
+    return ALLOWED_HOSTS.some((a) => host === a || host.endsWith("." + a) || host.endsWith(".netlify.app"));
+  } catch (e) { return false; }
+}
+
+function msg(e) { return String(e && e.message || e).slice(0, 120); }
+
+function json(statusCode, obj) {
+  return {
+    statusCode,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    body: JSON.stringify(obj)
+  };
+}
