@@ -51,6 +51,7 @@ exports.handler = async (event) => {
     return json(200, {
       ok: true,
       extraction: !!geminiKey(),
+      netlifyForms: true,
       web3forms: !!web3formsKey(),
       resend: !!resendKey(),
       whatsapp: !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID)
@@ -94,6 +95,12 @@ exports.handler = async (event) => {
 
   // 2) Deliver. Every channel is optional and skipped when unconfigured.
   const results = {};
+
+  // Primary channel: Netlify Forms. Same platform as the site, so there is no
+  // third-party API to rate limit or bot-block us. Requires form detection to
+  // be enabled on the site (Site configuration > Forms).
+  results.netlifyForms = await sendNetlifyForm(details, convo, payload).catch((e) => "error: " + msg(e));
+
   if (web3formsKey()) {
     results.web3forms = await sendWeb3Forms(subject, report, details).catch((e) => "error: " + msg(e));
   }
@@ -231,6 +238,37 @@ function redact(d) {
 }
 
 /* ------------------------------------------------------------ delivery */
+async function sendNetlifyForm(d, convo, payload) {
+  const site = process.env.URL || "https://thehmgroup.co.uk";
+  const extra = [
+    d.summary ? "Summary: " + d.summary : "",
+    d.email ? "Email: " + d.email : "",
+    payload.page ? "Page: " + payload.page : ""
+  ].filter(Boolean).join("\n");
+
+  const body = new URLSearchParams();
+  body.append("form-name", "chatbot-lead");
+  body.append("name", d.name || "");
+  body.append("phone", d.phone || "");
+  body.append("service", d.service || "");
+  body.append("area", d.area || "");
+  body.append("urgency", d.urgency || "");
+  body.append("details", extra);
+  body.append("transcript", convo.slice(0, 8000));
+  body.append("bot-field", "");
+
+  const res = await fetch(site + "/", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString()
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status + " (is form detection enabled?)");
+  return "sent";
+}
+
+/* Secondary. Web3Forms is built for browser submissions and its API sits
+   behind Cloudflare, which challenges serverless IPs, so this often returns
+   403 from a function. Netlify Forms is the channel that actually delivers. */
 async function sendWeb3Forms(subject, report, details) {
   const res = await fetch("https://api.web3forms.com/submit", {
     method: "POST",
