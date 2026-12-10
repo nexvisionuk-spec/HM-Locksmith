@@ -114,6 +114,19 @@ exports.handler = async (event) => {
 
   // Health check: configuration status only. Never calls the model.
   if (event.httpMethod === "GET") {
+    const wantsList = /(?:^|[?&])models=1/.test(event.rawQuery || event.rawUrl || "");
+    if (wantsList && key) {
+      try {
+        const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=" + encodeURIComponent(key));
+        const d = await r.json();
+        const names = (d.models || [])
+          .filter((m) => (m.supportedGenerationMethods || []).indexOf("generateContent") !== -1)
+          .map((m) => String(m.name || "").replace(/^models\//, ""));
+        return json(200, { ok: true, aiConfigured: true, available: names });
+      } catch (e) {
+        return json(200, { ok: true, aiConfigured: true, listError: String(e && e.message || e).slice(0, 160) });
+      }
+    }
     return json(200, { ok: true, aiConfigured: !!key, models: MODELS.length });
   }
   if (event.httpMethod !== "POST") return json(405, { error: "Method not allowed" });
