@@ -51,8 +51,14 @@ Turning detection on activates all of them.
 Set where the notifications go under **Forms -> Form notifications ->
 Add notification -> Email notification**.
 
-Web3Forms is kept as a secondary channel but is built for browser use: its
-API is behind Cloudflare and usually returns 403 to a serverless function.
+Delivery order: **Netlify Forms** first. Web3Forms and Resend are only tried
+if that fails, so a working delivery is not reported next to a pointless
+error. Web3Forms is built for browser submissions and its API sits behind
+Cloudflare, which returns 403 to serverless IPs, so it will not normally
+succeed from a function.
+
+Submissions appear under **Forms -> chatbot-lead** and are emailed by the
+notification configured there.
 
 ## 2. Check it is working
 
