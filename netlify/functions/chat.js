@@ -92,9 +92,25 @@ RULES
   This is a chat box, not an email. Use **bold** sparingly, never headings.
 `.trim();
 
+/* Netlify env var names are case-sensitive, and it is very easy to save
+   "Gemini_API_key" when the code wants GEMINI_API_KEY. Look for the exact
+   name first, then fall back to a case-insensitive match so a harmless
+   spelling difference cannot silently disable the assistant. */
+function pickEnv(exact, pattern) {
+  if (process.env[exact]) return process.env[exact];
+  const keys = Object.keys(process.env || {});
+  for (const k of keys) {
+    if (pattern.test(k) && process.env[k]) return process.env[k];
+  }
+  return "";
+}
+const geminiKey = () => pickEnv("GEMINI_API_KEY", /^(google[_-]?)?gemini[_-]?api[_-]?key$/i);
+const web3formsKey = () => pickEnv("WEB3FORMS_KEY", /^web3[_-]?forms?[_-]?(key|access[_-]?token|token)$/i);
+const resendKey = () => pickEnv("RESEND_API_KEY", /^resend[_-]?api[_-]?key$/i);
+
 exports.handler = async (event) => {
   const debug = /(?:^|[?&])debug=1/.test(event.rawQuery || event.rawUrl || "");
-  const key = process.env.GEMINI_API_KEY;
+  const key = geminiKey();
 
   // Health check: configuration status only. Never calls the model.
   if (event.httpMethod === "GET") {

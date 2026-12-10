@@ -27,14 +27,30 @@ const ALLOWED_HOSTS = [
 const DEFAULT_TO = "info@hmlocksmithandsecurity.co.uk";
 const MAX_BODY = 60000;
 
+/* Netlify env var names are case-sensitive, and it is very easy to save
+   "Gemini_API_key" when the code wants GEMINI_API_KEY. Look for the exact
+   name first, then fall back to a case-insensitive match so a harmless
+   spelling difference cannot silently disable the assistant. */
+function pickEnv(exact, pattern) {
+  if (process.env[exact]) return process.env[exact];
+  const keys = Object.keys(process.env || {});
+  for (const k of keys) {
+    if (pattern.test(k) && process.env[k]) return process.env[k];
+  }
+  return "";
+}
+const geminiKey = () => pickEnv("GEMINI_API_KEY", /^(google[_-]?)?gemini[_-]?api[_-]?key$/i);
+const web3formsKey = () => pickEnv("WEB3FORMS_KEY", /^web3[_-]?forms?[_-]?(key|access[_-]?token|token)$/i);
+const resendKey = () => pickEnv("RESEND_API_KEY", /^resend[_-]?api[_-]?key$/i);
+
 exports.handler = async (event) => {
   // Health check: configuration only, never calls the model.
   if (event.httpMethod === "GET") {
     return json(200, {
       ok: true,
-      extraction: !!process.env.GEMINI_API_KEY,
-      web3forms: !!process.env.WEB3FORMS_KEY,
-      resend: !!process.env.RESEND_API_KEY,
+      extraction: !!geminiKey(),
+      web3forms: !!web3formsKey(),
+      resend: !!resendKey(),
       whatsapp: !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID)
     });
   }
@@ -76,10 +92,10 @@ exports.handler = async (event) => {
 
   // 2) Deliver. Every channel is optional and skipped when unconfigured.
   const results = {};
-  if (process.env.WEB3FORMS_KEY) {
+  if (web3formsKey()) {
     results.web3forms = await sendWeb3Forms(subject, report, details).catch((e) => "error: " + msg(e));
   }
-  if (process.env.RESEND_API_KEY) {
+  if (resendKey()) {
     results.resend = await sendResend(subject, report).catch((e) => "error: " + msg(e));
   }
   if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_TO) {
@@ -95,7 +111,7 @@ exports.handler = async (event) => {
 
 /* ----------------------------------------------------------- extraction */
 async function extractWithAI(convo) {
-  const key = process.env.GEMINI_API_KEY;
+  const key = geminiKey();
   if (!key) return null;
 
   const instruction =
@@ -214,7 +230,7 @@ async function sendWeb3Forms(subject, report, details) {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      access_key: process.env.WEB3FORMS_KEY,
+      access_key: web3formsKey(),
       subject,
       from_name: "H&M Website Chat",
       name: details.name || "Website visitor",
@@ -232,7 +248,7 @@ async function sendResend(subject, report) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
-      Authorization: "Bearer " + process.env.RESEND_API_KEY,
+      Authorization: "Bearer " + resendKey(),
       "Content-Type": "application/json"
     },
     body: JSON.stringify({

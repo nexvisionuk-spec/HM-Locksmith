@@ -17,6 +17,11 @@ Netlify → **Site configuration → Environment variables**. After adding any o
 these you must **Trigger deploy → Deploy site**; functions only pick up new
 variables on a fresh deploy.
 
+> **Naming:** the canonical names are below, but the functions also accept
+> common variations (e.g. `Gemini_API_key`, `Web3form_access_token`) via a
+> case-insensitive lookup, because Netlify variable names are case-sensitive
+> and a mis-typed name silently disables the assistant.
+
 | Variable | Required | What it does |
 |---|---|---|
 | `GEMINI_API_KEY` | **yes** | Powers Harry's answers and the lead extraction. Get it at <https://aistudio.google.com/apikey>. Quota is **per Google Cloud project**, so create the key in its own project to keep it separate from any other chatbot. |
