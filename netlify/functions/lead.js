@@ -233,7 +233,13 @@ function redact(d) {
 async function sendWeb3Forms(subject, report, details) {
   const res = await fetch("https://api.web3forms.com/submit", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      // Web3Forms is behind Cloudflare, which serves a bot challenge to
+      // requests that arrive with no User-Agent (as serverless fetch does).
+      "User-Agent": "HMGroupWebsite/1.0 (+https://thehmgroup.co.uk)"
+    },
     body: JSON.stringify({
       access_key: web3formsKey(),
       subject,
