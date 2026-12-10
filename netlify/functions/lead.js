@@ -27,6 +27,14 @@ const ALLOWED_HOSTS = [
 ];
 
 const DEFAULT_TO = "info@hmlocksmithandsecurity.co.uk";
+
+/* Our own numbers. Harry quotes these in almost every reply, so they must
+   never be mistaken for the customer's number. Compared digits-only. */
+const OWN_NUMBERS = ["02031051145", "02033024022", "447956128990", "07956128990", "08001119999"];
+function isOwnNumber(v) {
+  const digits = String(v || "").replace(/\D/g, "");
+  return OWN_NUMBERS.some((n) => digits === n || digits.endsWith(n.slice(-10)));
+}
 const MAX_BODY = 60000;
 
 /* Netlify env var names are case-sensitive, and it is very easy to save
@@ -72,9 +80,17 @@ exports.handler = async (event) => {
   if (!convo.trim()) return json(400, { error: "Empty transcript" });
 
   // 1) Extract structured details (AI first, regex as a safety net)
+  // Only the customer's own turns, so Harry quoting our phone number cannot
+  // be scraped back as the customer's contact details.
+  const customerSaid = transcript
+    .filter((m) => m && m.role === "user" && m.text)
+    .map((m) => String(m.text).slice(0, 1200))
+    .join("\n");
+
   let details = await extractWithAI(convo).catch(() => null);
   if (!details) details = {};
-  const fallback = regexScan(convo);
+  if (isOwnNumber(details.phone)) details.phone = "";
+  const fallback = regexScan(customerSaid);
   ["name", "phone", "service", "area", "urgency", "summary"].forEach((k) => {
     if (!details[k] && fallback[k]) details[k] = fallback[k];
   });
@@ -133,7 +149,10 @@ async function extractWithAI(convo) {
     "Extract the customer's enquiry details from this chat transcript for a London " +
     "locksmith and building company. Return ONLY JSON matching the schema. Use an " +
     "empty string for anything not stated - never guess or invent. 'summary' is one " +
-    "short sentence describing what the customer needs.";
+    "short sentence describing what the customer needs. IMPORTANT: 'phone' must be " +
+    "the CUSTOMER's own number. The assistant quotes the company's numbers " +
+    "(0203 105 1145, 0203 302 4022) in its replies - never return those as the " +
+    "customer's phone. If the customer has not given a number, return an empty string.";
 
   const schema = {
     type: "OBJECT",
@@ -197,8 +216,14 @@ async function extractWithAI(convo) {
 /* Safety net if the model is unavailable or returns nothing usable. */
 function regexScan(convo) {
   const out = {};
-  const phone = convo.match(/(?:\+44\s?7\d{3}|\(?07\d{3}\)?|\+?44\s?\d{2,4}|\(?0\d{2,4}\)?)[\s.-]?\d{3,4}[\s.-]?\d{3,4}/);
-  if (phone) out.phone = phone[0].trim();
+  const all = convo.match(/(?:\+44\s?7\d{3}|\(?07\d{3}\)?|\+?44\s?\d{2,4}|\(?0\d{2,4}\)?)[\s.-]?\d{3,4}[\s.-]?\d{3,4}/g) || [];
+  const usable = all.map((p) => p.trim())
+    .filter((p) => !isOwnNumber(p))
+    .filter((p) => p.replace(/\D/g, "").length >= 10);
+  // A mobile is far more likely to be the customer's own number than a landline.
+  const mobile = usable.filter((p) => /^(\+?44\s?7|0?7)/.test(p.replace(/[\s().-]/g, "")));
+  const pick = (mobile.length ? mobile : usable).pop();
+  if (pick) out.phone = pick;
   const email = convo.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
   if (email) out.email = email[0];
   const pc = convo.match(/\b([A-Z]{1,2}\d{1,2}[A-Z]?)\s?\d[A-Z]{2}\b/i);
