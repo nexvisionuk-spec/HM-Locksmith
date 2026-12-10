@@ -14,6 +14,7 @@
      WHATSAPP_TOKEN / WHATSAPP_PHONE_ID / WHATSAPP_TO - optional, future use
    ========================================================================== */
 
+let lastExtractError = "";
 const EXTRACT_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
 
 const ALLOWED_HOSTS = [
@@ -102,11 +103,13 @@ exports.handler = async (event) => {
     results.whatsapp = await sendWhatsApp(report).catch((e) => "error: " + msg(e));
   }
 
+  const debug = /(?:^|[?&])debug=1/.test(event.rawQuery || event.rawUrl || "");
   const delivered = Object.values(results).some((r) => r === "sent");
+  const diag = debug ? { extractError: lastExtractError || null, extracted: Object.keys(details) } : undefined;
   if (!Object.keys(results).length) {
     return json(200, { ok: false, error: "No delivery channel configured", details: redact(details) });
   }
-  return json(delivered ? 200 : 502, { ok: delivered, results, details: redact(details) });
+  return json(delivered ? 200 : 502, { ok: delivered, results, details: redact(details), _debug: diag });
 };
 
 /* ----------------------------------------------------------- extraction */
@@ -134,6 +137,7 @@ async function extractWithAI(convo) {
     required: ["name", "phone", "service", "area", "urgency", "summary"]
   };
 
+  const why = [];
   for (const model of EXTRACT_MODELS) {
     try {
       const url = "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -159,21 +163,22 @@ async function extractWithAI(convo) {
           })
         });
       } finally { clearTimeout(timer); }
-      if (!res.ok) continue;
+      if (!res.ok) { why.push(model + ": HTTP " + res.status + " " + (await res.text().catch(() => "")).slice(0, 110)); continue; }
       const data = await res.json();
       const parts = data && data.candidates && data.candidates[0] &&
         data.candidates[0].content && data.candidates[0].content.parts;
-      if (!Array.isArray(parts)) continue;
+      if (!Array.isArray(parts)) { why.push(model + ": no parts (" + ((data.candidates && data.candidates[0] && data.candidates[0].finishReason) || "none") + ")"); continue; }
       const text = parts.filter((p) => p && typeof p.text === "string" && p.thought !== true)
         .map((p) => p.text).join("").trim();
-      if (!text) continue;
+      if (!text) { why.push(model + ": empty text"); continue; }
       const obj = JSON.parse(text);
       if (obj && typeof obj === "object") {
         Object.keys(obj).forEach((k) => { obj[k] = String(obj[k] || "").slice(0, 300); });
         return obj;
       }
-    } catch (e) { /* try the next model */ }
+    } catch (e) { why.push(model + ": " + msg(e)); }
   }
+  lastExtractError = why.join(" | ");
   return null;
 }
 
@@ -238,9 +243,12 @@ async function sendWeb3Forms(subject, report, details) {
       message: report
     })
   });
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const j = await res.json().catch(() => ({}));
-  if (j && j.success === false) throw new Error(String(j.message || "rejected"));
+  const raw = await res.text().catch(() => "");
+  let j = {};
+  try { j = JSON.parse(raw); } catch (e) { /* non-JSON error page */ }
+  if (!res.ok || j.success === false) {
+    throw new Error("HTTP " + res.status + " " + String(j.message || raw).slice(0, 160));
+  }
   return "sent";
 }
 
