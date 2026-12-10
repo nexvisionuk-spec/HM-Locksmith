@@ -36,6 +36,24 @@ WhatsApp on later without touching the code.
 
 ---
 
+## 1b. Enable Netlify form detection (required for leads)
+
+Leads are delivered through the site's own `chatbot-lead` Netlify form. The
+form already exists in the HTML, but Netlify ignores HTML forms unless
+detection is switched on:
+
+**Site configuration -> Forms -> enable form detection**, then redeploy.
+
+The site previously had `ignore_html_forms: true`, which also meant the
+`contact-query`, `book-service` and `newsletter` forms were being ignored.
+Turning detection on activates all of them.
+
+Set where the notifications go under **Forms -> Form notifications ->
+Add notification -> Email notification**.
+
+Web3Forms is kept as a secondary channel but is built for browser use: its
+API is behind Cloudflare and usually returns 403 to a serverless function.
+
 ## 2. Check it is working
 
 Both endpoints answer `GET` with configuration status and **never call the AI**
