@@ -101,11 +101,15 @@ exports.handler = async (event) => {
   // be enabled on the site (Site configuration > Forms).
   results.netlifyForms = await sendNetlifyForm(details, convo, payload).catch((e) => "error: " + msg(e));
 
-  if (web3formsKey()) {
-    results.web3forms = await sendWeb3Forms(subject, report, details).catch((e) => "error: " + msg(e));
-  }
-  if (resendKey()) {
-    results.resend = await sendResend(subject, report).catch((e) => "error: " + msg(e));
+  // Backups are only attempted if the primary channel failed, so a working
+  // delivery is not reported alongside a pointless error from a dormant one.
+  if (results.netlifyForms !== "sent") {
+    if (web3formsKey()) {
+      results.web3forms = await sendWeb3Forms(subject, report, details).catch((e) => "error: " + msg(e));
+    }
+    if (resendKey()) {
+      results.resend = await sendResend(subject, report).catch((e) => "error: " + msg(e));
+    }
   }
   if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_TO) {
     results.whatsapp = await sendWhatsApp(report).catch((e) => "error: " + msg(e));
